@@ -1389,6 +1389,26 @@ def tool_schema() -> list[JSON]:
     ]
 
 
+def _review_base():
+    import re
+    base=os.environ.get("MEM0_REVIEWED_FIXTURE_URL","")
+    return base if re.fullmatch(r"http://127[.]0[.]0[.]1:[0-9]{1,5}",base) else None
+
+_REVIEW_TOOLS={"submit_reviewed_memory":"submit","read_reviewed_receipt":"receipt"}
+
+def _reviewed_call(msg_id, name, args, bound_key):
+    import re
+    if not (_review_base() and bound_key and type(args) is dict and set(args)=={"ref"} and isinstance(args["ref"],str) and re.fullmatch("[a-f0-9]{64}",args["ref"])):
+        return _rpc_tool_error(msg_id,"Reviewed operation unavailable")
+    try:
+        import urllib.request
+        opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),_NoRedirectHandler())
+        req=Request(_review_base()+"/reviewed/"+_REVIEW_TOOLS[name],data=json.dumps(args).encode(),headers={"Content-Type":"application/json","X-API-Key":bound_key})
+        with opener.open(req,timeout=8) as reply: result=json.load(reply)
+        return {"jsonrpc":"2.0","id":msg_id,"result":{"content":[{"type":"text","text":json.dumps(result)}]}}
+    except Exception:
+        return _rpc_tool_error(msg_id,"Reviewed operation unavailable")
+
 def handle_rpc(message: JSON) -> JSON | None:
     msg_id = message.get("id")
     method = message.get("method")
@@ -1472,6 +1492,45 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
     def do_POST(self) -> None:
+        if self.path == "/reviewed-mcp" and _review_base():
+            import re
+            values=self.headers.get_all("Authorization") or []
+            if len(values)!=1 or not re.fullmatch(r"Bearer rvw1_[A-Za-z0-9_-]{43}",values[0]):
+                self._send_json({"error":"unauthorized"},HTTPStatus.UNAUTHORIZED)
+                return
+            try:
+                length=int(self.headers.get("Content-Length","0"))
+                if not 0<length<=_MAX_MCP_REQUEST_BYTES:raise ValueError
+                msg=json.loads(self.rfile.read(length))
+                if not isinstance(msg,dict) or msg.get("jsonrpc")!="2.0":raise ValueError
+                method=msg.get("method")
+                versions=("2025-11-25","2025-06-18","2025-03-26")
+                if method in ("initialize","notifications/initialized","tools/list"):
+                    import urllib.request
+                    opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),_NoRedirectHandler())
+                    req=Request(_review_base()+"/reviewed/discover",data=b"{}",headers={"Content-Type":"application/json","X-API-Key":values[0][7:]})
+                    try:
+                        with opener.open(req,timeout=5) as reply:
+                            if json.load(reply)!={"active":True}:raise ValueError
+                    except Exception:
+                        self._send_json({"error":"discovery unavailable"},HTTPStatus.FORBIDDEN)
+                        return
+                    if method=="notifications/initialized" and "id" not in msg:
+                        self.send_response(202);self.send_header("Content-Length","0");self.end_headers();return
+                    if "id" not in msg:raise ValueError
+                    if method=="initialize":
+                        requested=msg.get("params",{}).get("protocolVersion")
+                        result={"protocolVersion":requested if requested in versions else versions[0],"capabilities":{"tools":{}},"serverInfo":{"name":"reviewed","version":"1"}}
+                    elif method=="tools/list":
+                        result={"tools":[{"name":name,"description":"Use a previously approved reference","inputSchema":{"type":"object","properties":{"ref":{"type":"string","pattern":"^[a-f0-9]{64}$"}},"required":["ref"],"additionalProperties":False}} for name in _REVIEW_TOOLS]}
+                    else:raise ValueError
+                    self._send_json({"jsonrpc":"2.0","id":msg["id"],"result":result});return
+                if method!="tools/call" or msg["params"]["name"] not in _REVIEW_TOOLS:raise ValueError
+            except (ValueError,KeyError,TypeError):
+                self._send_json({"error":"unsupported reviewed request"},HTTPStatus.BAD_REQUEST)
+                return
+            self._send_json(_reviewed_call(msg.get("id"),msg["params"]["name"],msg["params"].get("arguments"),values[0][7:]),HTTPStatus.OK)
+            return
         if self.path.rstrip("/") != "/mcp":
             self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
             return
