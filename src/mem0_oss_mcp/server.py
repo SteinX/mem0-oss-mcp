@@ -15,6 +15,7 @@ from http.server import (
     ThreadingHTTPServer as _ThreadingHTTPServer,
 )
 from typing import Any
+from http.client import IncompleteRead
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -1411,7 +1412,7 @@ def _reviewed_call(msg_id, name, args, bound_key):
             if name == "submit_reviewed_memory" and exc.code == 409:
                 try:
                     detail = json.loads(exc.read(1025))["detail"]
-                except (ValueError, TypeError, KeyError, OSError):
+                except (ValueError, TypeError, KeyError, OSError, IncompleteRead):
                     detail = None
                 expected = {"code": "growth_budget_exceeded", "retryable": False}
                 if detail == expected and detail["retryable"] is False:

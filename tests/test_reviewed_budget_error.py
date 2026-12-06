@@ -1,5 +1,6 @@
 import io
 import json
+from http.client import IncompleteRead
 from urllib.error import HTTPError, URLError
 from urllib.request import OpenerDirector
 
@@ -30,3 +31,16 @@ def test_confirmed_budget_rejection_reaches_mcp(monkeypatch):
     monkeypatch.setattr(OpenerDirector, "open", fail)
     result = _reviewed_call(1, "submit_reviewed_memory", {"ref": "a"*64}, "synthetic")["result"]
     assert result["isError"] and json.loads(result["content"][0]["text"]) == detail
+
+
+def test_truncated_409_returns_generic_tool_error(monkeypatch):
+    class InterruptedBody(io.BytesIO):
+        def read(self, size=-1):
+            raise IncompleteRead(b'{"detail":')
+
+    monkeypatch.setenv("MEM0_REVIEWED_FIXTURE_URL", "http://127.0.0.1:1")
+    def fail(*args, **kwargs):
+        raise HTTPError("http://127.0.0.1:1", 409, "", {}, InterruptedBody())
+    monkeypatch.setattr(OpenerDirector, "open", fail)
+    result = _reviewed_call(1, "submit_reviewed_memory", {"ref": "a"*64}, "synthetic")["result"]
+    assert result["isError"] and result["content"][0]["text"] == "Reviewed operation unavailable"
