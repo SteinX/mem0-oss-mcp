@@ -15,6 +15,7 @@ from http.server import (
     ThreadingHTTPServer as _ThreadingHTTPServer,
 )
 from typing import Any
+from http.client import IncompleteRead
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -1406,6 +1407,17 @@ def _reviewed_call(msg_id, name, args, bound_key):
         req=Request(_review_base()+"/reviewed/"+_REVIEW_TOOLS[name],data=json.dumps(args).encode(),headers={"Content-Type":"application/json","X-API-Key":bound_key})
         with opener.open(req,timeout=8) as reply: result=json.load(reply)
         return {"jsonrpc":"2.0","id":msg_id,"result":{"content":[{"type":"text","text":json.dumps(result)}]}}
+    except HTTPError as exc:
+        with exc:
+            if name == "submit_reviewed_memory" and exc.code == 409:
+                try:
+                    detail = json.loads(exc.read(1025))["detail"]
+                except (ValueError, TypeError, KeyError, OSError, IncompleteRead):
+                    detail = None
+                expected = {"code": "growth_budget_exceeded", "retryable": False}
+                if detail == expected and detail["retryable"] is False:
+                    return _rpc_tool_error(msg_id, json.dumps(expected))
+        return _rpc_tool_error(msg_id,"Reviewed operation unavailable")
     except Exception:
         return _rpc_tool_error(msg_id,"Reviewed operation unavailable")
 
