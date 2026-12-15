@@ -22,6 +22,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from codex_plugin_layout import (
+    apply_hook_env_defaults,
     bind_native_data_directory,
     hook_template_path,
     native_hook_variables,
@@ -434,6 +435,7 @@ def load_hook_template(
         prelude_parts.append(f"export {command_env('MEM0_OSS_ENV_FILE', str(env_file))}")
     native = (plugin_root / "core").is_dir()
     if native:
+        apply_hook_env_defaults(template)
         prelude_parts.extend(native_hook_variables(plugin_root, plugin_data_dir or Path.home() / ".mem0/codex-plugin"))
     prelude_parts.append(f". {shlex.quote(str(scripts_dir / 'mem0_oss_env.sh'))}")
     prelude = "; ".join(prelude_parts)

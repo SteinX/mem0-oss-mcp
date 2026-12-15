@@ -6,6 +6,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from release_config import apply_codex_hook_env_defaults
+
 
 @dataclass(frozen=True, slots=True)
 class PluginLayoutError(ValueError):
@@ -57,6 +59,36 @@ def write_native_oss_adapter(adapter_root: Path, plugin_root: Path) -> None:
             target = plugin_root / "skills" / name / "SKILL.md"
             if target.is_file():
                 shutil.copy2(adapter_root / name / "SKILL.md", target)
+        apply_native_hook_defaults(plugin_root)
+
+
+def apply_hook_env_defaults(config: dict) -> dict:
+    """Apply tuned Codex hook env defaults across a hooks.json config object."""
+    hooks = config.get("hooks")
+    if not isinstance(hooks, dict):
+        return config
+    for event, entries in hooks.items():
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            for hook in entry.get("hooks", []):
+                if isinstance(hook, dict) and isinstance(hook.get("command"), str):
+                    hook["command"] = apply_codex_hook_env_defaults(event, hook["command"])
+    return config
+
+
+def apply_native_hook_defaults(plugin_root: Path) -> None:
+    """Persist tuned Codex hook env defaults in a native plugin's hooks.json."""
+    hooks_path = plugin_root / "hooks" / "hooks.json"
+    if not ((plugin_root / "core").is_dir() and hooks_path.is_file()):
+        return
+    config = json.loads(hooks_path.read_text(encoding="utf-8"))
+    if not isinstance(config, dict):
+        return
+    apply_hook_env_defaults(config)
+    hooks_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
 
 def bind_native_data_directory(plugin_root: Path, data_dir: Path) -> None:

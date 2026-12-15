@@ -57,10 +57,15 @@ printf '%s\n' "$MEM0_OSS_MCP_TOKEN" | \
 `--with-hooks` copies the official plugin from
 `third_party/mem0/integrations/mem0-plugin` into the generated local marketplace,
 adds a small Mem0 OSS compatibility layer, and merges hook commands into
-`~/.codex/hooks.json`. The repository does not vendor official hook files; to
-upgrade them, update the submodule commit and rerun the installer. The generated
-full plugin also replaces upstream `/mem0:dream` with an OSS manual-trigger
-variant that refuses incomplete listings and requires confirmation before changes.
+`~/.codex/hooks.json`. For the native `integrations/codex-plugin` layout,
+generated hooks also default `UserPromptSubmit` to
+`MEM0_CODE_MIN_QUERY_CHARS=30` and `Stop` to `MEM0_CODE_IDLE_FLUSH_SECONDS=900`
+while keeping `PreCompact` and `SessionEnd` boundary capture intact and
+preserving explicit environment variable overrides. The repository does not
+vendor official hook files; to upgrade them, update the submodule commit and
+rerun the installer. The generated full plugin also replaces upstream
+`/mem0:dream` with an OSS manual-trigger variant that refuses incomplete
+listings and requires confirmation before changes.
 
 To use a custom token variable or plugin id:
 

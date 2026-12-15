@@ -126,7 +126,12 @@ try {
           const result = await rpc.call("mcpServer/tool/call", {threadId: started.thread.id, server: server.name, tool: "get_memories", arguments: {user_id: "release-user", app_id: "release-project"}});
           assert(JSON.stringify(result).includes("fixture fact"));
           const hooks = await rpc.call("hooks/list", {cwd: project});
-          assert(JSON.stringify(hooks).includes("adapter.py"), JSON.stringify(hooks));
+          const serializedHooks = JSON.stringify(hooks);
+          assert(serializedHooks.includes("adapter.py"), serializedHooks);
+          assert(serializedHooks.includes("MEM0_CODE_MIN_QUERY_CHARS"), serializedHooks);
+          assert(serializedHooks.includes("MEM0_CODE_IDLE_FLUSH_SECONDS"), serializedHooks);
+          assert(serializedHooks.includes("pre-compact"), serializedHooks);
+          assert(serializedHooks.includes("session-end"), serializedHooks);
         } finally { rpc.stop(); }
       } else {
         const env = {...cleanEnv, OPENCODE_CONFIG_DIR: host, OPENCODE_CONFIG: join(host, "opencode.json")};

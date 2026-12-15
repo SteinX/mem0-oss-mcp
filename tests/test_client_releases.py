@@ -16,6 +16,7 @@ sys.path.insert(0, str(SCRIPTS))
 import install_client_release as installer
 import release_host
 from build_client_releases import package_client
+from codex_release import generate_codex_release
 from release_archives import write_archives
 from release_config import ReleaseError, load_codex_environment, read_connection
 from release_state import extract_verified, snapshots
@@ -273,3 +274,212 @@ def test_release_allowlist_excludes_private_files(tmp_path: Path, client: str) -
         assert not any(name.endswith((".env", ".map")) for name in names)
         assert b"archive-must-exclude-this" not in content
         assert b"private-server.example" not in content
+
+
+def test_codex_release_hook_defaults_and_env_overrides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upstream = tmp_path / "upstream"
+    plugin_src = upstream / "integrations" / "codex-plugin"
+    (plugin_src / ".codex-plugin").mkdir(parents=True)
+    (upstream / "LICENSE").write_text("fixture-license\n", encoding="utf-8")
+    (plugin_src / ".codex-plugin/plugin.json").write_text(
+        json.dumps(
+            {
+                "name": "mem0",
+                "version": "0.3.3",
+                "skills": "./skills/",
+                "hooks": "./hooks/hooks.json",
+                "mcpServers": "./.mcp.json",
+                "interface": {"displayName": "Mem0"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (plugin_src / "hooks").mkdir()
+    (plugin_src / "hooks/hooks.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "SessionStart": [
+                        {
+                            "matcher": "startup|resume|clear|compact",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": 'python3 "${PLUGIN_ROOT}/hooks/adapter.py" session-start --plugin-data-dir "${PLUGIN_DATA}"',
+                                }
+                            ],
+                        }
+                    ],
+                    "UserPromptSubmit": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": 'python3 "${PLUGIN_ROOT}/hooks/adapter.py" user-prompt --plugin-data-dir "${PLUGIN_DATA}"',
+                                }
+                            ],
+                        }
+                    ],
+                    "Stop": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": 'python3 "${PLUGIN_ROOT}/hooks/adapter.py" stop --plugin-data-dir "${PLUGIN_DATA}"',
+                                }
+                            ],
+                        }
+                    ],
+                    "PreCompact": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": 'python3 "${PLUGIN_ROOT}/hooks/adapter.py" flush --reason pre-compact --plugin-data-dir "${PLUGIN_DATA}"',
+                                }
+                            ],
+                        }
+                    ],
+                    "SessionEnd": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": 'python3 "${PLUGIN_ROOT}/hooks/adapter.py" flush --reason session-end --plugin-data-dir "${PLUGIN_DATA}"',
+                                }
+                            ],
+                        }
+                    ],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (plugin_src / "hooks/adapter.py").write_text(
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'core'))\n"
+        "import memory_core\n"
+        "print(json.dumps({\n"
+        "    'min_query_chars': os.environ.get('MEM0_CODE_MIN_QUERY_CHARS'),\n"
+        "    'idle_flush_seconds': os.environ.get('MEM0_CODE_IDLE_FLUSH_SECONDS'),\n"
+        "    'args': sys.argv[1:],\n"
+        "}))\n",
+        encoding="utf-8",
+    )
+    (plugin_src / "core").mkdir()
+    (plugin_src / "core/memory_core.py").write_text(
+        'from __future__ import annotations\n'
+        'def send(packet_id, index, body, messages):\n'
+        '    return capture(\n                {**body, "messages": messages},\n                15,\n    )\n'
+        'def _result_count(response: dict[str, Any] | list[Any]) -> int:\n'
+        '    if isinstance(response, dict):\n'
+        '        return len(response.get("results", []))\n'
+        '    return len(response)\n',
+        encoding="utf-8",
+    )
+    (plugin_src / "skills/status").mkdir(parents=True)
+    (plugin_src / "skills/status/SKILL.md").write_text("status\n", encoding="utf-8")
+
+    built = tmp_path / "built"
+    generate_codex_release(upstream, built, "0.1.10+oss.fixture")
+
+    built_hooks = json.loads((built / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
+    assert built_hooks["UserPromptSubmit"][0]["hooks"][0]["command"].count(
+        'MEM0_CODE_MIN_QUERY_CHARS="${MEM0_CODE_MIN_QUERY_CHARS:-30}"'
+    ) == 1
+    assert built_hooks["Stop"][0]["hooks"][0]["command"].count(
+        'MEM0_CODE_IDLE_FLUSH_SECONDS="${MEM0_CODE_IDLE_FLUSH_SECONDS:-900}"'
+    ) == 1
+    assert "MEM0_CODE_" not in built_hooks["PreCompact"][0]["hooks"][0]["command"]
+    assert "MEM0_CODE_" not in built_hooks["SessionEnd"][0]["hooks"][0]["command"]
+
+    archive = package_client(
+        built, "codex", tmp_path / "assets", "0.1.10", "a" * 40, upstream / "LICENSE"
+    )[0]
+    monkeypatch.setattr(installer, "register", lambda *args: None)
+    args = arguments(tmp_path, "codex", archive)
+    installer.install(args)
+
+    current = (args.root / "clients/codex/current").resolve()
+    bound_hooks = json.loads((current / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
+    prompt_cmd = bound_hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
+    stop_cmd = bound_hooks["Stop"][0]["hooks"][0]["command"]
+    pre_compact_cmd = bound_hooks["PreCompact"][0]["hooks"][0]["command"]
+    session_end_cmd = bound_hooks["SessionEnd"][0]["hooks"][0]["command"]
+
+    assert prompt_cmd.startswith("MEM0_OSS_CLIENT_CONFIG=")
+    assert prompt_cmd.count('MEM0_CODE_MIN_QUERY_CHARS="${MEM0_CODE_MIN_QUERY_CHARS:-30}"') == 1
+    assert stop_cmd.count('MEM0_CODE_IDLE_FLUSH_SECONDS="${MEM0_CODE_IDLE_FLUSH_SECONDS:-900}"') == 1
+    assert "${PLUGIN_DATA}" not in prompt_cmd
+    assert "--reason pre-compact" in pre_compact_cmd
+    assert "--reason session-end" in session_end_cmd
+    assert "MEM0_CODE_MIN_QUERY_CHARS" not in pre_compact_cmd
+    assert "MEM0_CODE_IDLE_FLUSH_SECONDS" not in session_end_cmd
+
+    clean_env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"MEM0_CODE_MIN_QUERY_CHARS", "MEM0_CODE_IDLE_FLUSH_SECONDS"}
+    }
+    clean_env["PLUGIN_ROOT"] = str(current)
+
+    def run_bound(event: str, extra_env: dict[str, str] | None = None) -> dict:
+        cmd = bound_hooks[event][0]["hooks"][0]["command"]
+        result = subprocess.run(
+            ["/bin/sh", "-c", cmd],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={**clean_env, **(extra_env or {})},
+        )
+        return json.loads(result.stdout)
+
+    assert run_bound("UserPromptSubmit")["min_query_chars"] == "30"
+    assert run_bound("Stop")["idle_flush_seconds"] == "900"
+    assert run_bound("UserPromptSubmit", {"MEM0_CODE_MIN_QUERY_CHARS": "15"})["min_query_chars"] == "15"
+    assert run_bound("Stop", {"MEM0_CODE_IDLE_FLUSH_SECONDS": "0"})["idle_flush_seconds"] == "0"
+    assert "--reason" in run_bound("PreCompact")["args"]
+    assert "--reason" in run_bound("SessionEnd")["args"]
+
+
+def test_bind_codex_applies_hook_defaults_idempotently(tmp_path: Path) -> None:
+    package = tmp_path / "package"
+    (package / "hooks").mkdir(parents=True)
+    (package / "skills/status").mkdir(parents=True)
+    (package / ".mcp.json").write_text('{"mcpServers":{"mem0":{"command":"python3","args":[]}}}')
+    (package / "skills/status/SKILL.md").write_text('read "${PLUGIN_DATA}"\n')
+    (package / "hooks/hooks.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "UserPromptSubmit": [
+                        {"hooks": [{"type": "command", "command": 'python3 "${PLUGIN_ROOT}/hooks/adapter.py" user-prompt --plugin-data-dir "${PLUGIN_DATA}"'}]}
+                    ],
+                    "Stop": [
+                        {"hooks": [{"type": "command", "command": 'python3 "${PLUGIN_ROOT}/hooks/adapter.py" stop --plugin-data-dir "${PLUGIN_DATA}"'}]}
+                    ],
+                    "PreCompact": [
+                        {"hooks": [{"type": "command", "command": 'python3 "${PLUGIN_ROOT}/hooks/adapter.py" flush --reason pre-compact --plugin-data-dir "${PLUGIN_DATA}"'}]}
+                    ],
+                    "SessionEnd": [
+                        {"hooks": [{"type": "command", "command": 'python3 "${PLUGIN_ROOT}/hooks/adapter.py" flush --reason session-end --plugin-data-dir "${PLUGIN_DATA}"'}]}
+                    ],
+                }
+            }
+        )
+    )
+    config = tmp_path / "codex/connection.json"
+    release_host.bind_codex(package, config, package)
+    release_host.bind_codex(package, config, package)
+    bound = json.loads((package / "hooks/hooks.json").read_text())["hooks"]
+    assert bound["UserPromptSubmit"][0]["hooks"][0]["command"].count(
+        'MEM0_CODE_MIN_QUERY_CHARS="${MEM0_CODE_MIN_QUERY_CHARS:-30}"'
+    ) == 1
+    assert bound["Stop"][0]["hooks"][0]["command"].count(
+        'MEM0_CODE_IDLE_FLUSH_SECONDS="${MEM0_CODE_IDLE_FLUSH_SECONDS:-900}"'
+    ) == 1
+    assert "MEM0_CODE_" not in bound["PreCompact"][0]["hooks"][0]["command"]
+    assert "MEM0_CODE_" not in bound["SessionEnd"][0]["hooks"][0]["command"]
