@@ -14,6 +14,7 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[1] / "plugins/mem0-oss/scripts"
 sys.path.insert(0, str(SCRIPTS))
 import install_client_release as installer
+import release_config
 import release_host
 from build_client_releases import package_client
 from codex_release import generate_codex_release
@@ -483,3 +484,45 @@ def test_bind_codex_applies_hook_defaults_idempotently(tmp_path: Path) -> None:
     ) == 1
     assert "MEM0_CODE_" not in bound["PreCompact"][0]["hooks"][0]["command"]
     assert "MEM0_CODE_" not in bound["SessionEnd"][0]["hooks"][0]["command"]
+
+
+def test_pinned_upstream_mem0_hook_defaults_align_with_codex_release(
+    tmp_path: Path,
+) -> None:
+    upstream = Path(__file__).resolve().parents[1] / "third_party/mem0"
+    codex_runner = upstream / "integrations/codex-plugin/core/hook_runner.py"
+    shared_runner = upstream / "integrations/agent-plugin-core/python/hook_runner.py"
+    if not codex_runner.is_file():
+        pytest.skip("initialize third_party/mem0 to verify pinned upstream defaults")
+
+    expected_min_chars = f"DEFAULT_MIN_QUERY_CHARS = {release_config.CODEX_DEFAULT_MIN_QUERY_CHARS}"
+    expected_idle_seconds = (
+        f"DEFAULT_IDLE_FLUSH_SECONDS = {release_config.CODEX_DEFAULT_IDLE_FLUSH_SECONDS}"
+    )
+    assert expected_min_chars in codex_runner.read_text(encoding="utf-8")
+    assert expected_idle_seconds in codex_runner.read_text(encoding="utf-8")
+    assert expected_min_chars in shared_runner.read_text(encoding="utf-8")
+    assert expected_idle_seconds in shared_runner.read_text(encoding="utf-8")
+
+    built = tmp_path / "codex-built"
+    generate_codex_release(upstream, built, "0.1.10+oss.pinned")
+
+    built_runner = (built / "core/hook_runner.py").read_text(encoding="utf-8")
+    assert expected_min_chars in built_runner
+    assert expected_idle_seconds in built_runner
+
+    built_hooks = json.loads((built / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
+    assert (
+        built_hooks["UserPromptSubmit"][0]["hooks"][0]["command"].count(
+            'MEM0_CODE_MIN_QUERY_CHARS="${MEM0_CODE_MIN_QUERY_CHARS:-30}"'
+        )
+        == 1
+    )
+    assert (
+        built_hooks["Stop"][0]["hooks"][0]["command"].count(
+            'MEM0_CODE_IDLE_FLUSH_SECONDS="${MEM0_CODE_IDLE_FLUSH_SECONDS:-900}"'
+        )
+        == 1
+    )
+    assert "MEM0_CODE_" not in built_hooks["PreCompact"][0]["hooks"][0]["command"]
+    assert "MEM0_CODE_" not in built_hooks["SessionEnd"][0]["hooks"][0]["command"]
