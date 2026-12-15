@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 from typing import Literal
 
+from release_config import apply_codex_hook_env_defaults
 from release_json import (
     ReleaseError,
     assert_never,
@@ -44,17 +45,21 @@ def bind_codex(package: Path, config: Path, runtime_root: Path | None = None) ->
     _ = mcp.write_text(json.dumps(value, indent=2) + "\n")
     hooks = package / "hooks/hooks.json"
     value = read_json(hooks)
-    for entries in json_object(value.get("hooks")).values():
+    for event, entries in json_object(value.get("hooks")).items():
         for entry in json_list(entries):
             for raw_hook in json_list(json_object(entry).get("hooks")):
                 hook = json_object(raw_hook)
+                command = apply_codex_hook_env_defaults(
+                    event,
+                    json_text(hook.get("command")).replace(
+                        '"${PLUGIN_DATA}"', shlex.quote(str(config.parent / "data"))
+                    ),
+                )
                 hook["command"] = (
                     "MEM0_OSS_CLIENT_CONFIG="
                     + shlex.quote(str(config))
                     + " "
-                    + json_text(hook.get("command")).replace(
-                        '"${PLUGIN_DATA}"', shlex.quote(str(config.parent / "data"))
-                    )
+                    + command
                 )
     _ = hooks.write_text(json.dumps(value, indent=2) + "\n")
     for skill in (package / "skills").rglob("SKILL.md"):

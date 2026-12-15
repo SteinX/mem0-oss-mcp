@@ -33,6 +33,27 @@ FIELDS: Final = {
     "app_id": "MEM0_APP_ID",
 }
 
+CODEX_DEFAULT_MIN_QUERY_CHARS: Final = "30"
+CODEX_DEFAULT_IDLE_FLUSH_SECONDS: Final = "900"
+CODEX_HOOK_ENV_DEFAULTS: Final[dict[str, tuple[tuple[str, str], ...]]] = {
+    "UserPromptSubmit": (("MEM0_CODE_MIN_QUERY_CHARS", CODEX_DEFAULT_MIN_QUERY_CHARS),),
+    "Stop": (("MEM0_CODE_IDLE_FLUSH_SECONDS", CODEX_DEFAULT_IDLE_FLUSH_SECONDS),),
+}
+
+
+def apply_codex_hook_env_defaults(event: str, command: str) -> str:
+    """Prefix shell-overridable tuned defaults for Codex hook commands."""
+    defaults = CODEX_HOOK_ENV_DEFAULTS.get(event)
+    if not defaults:
+        return command
+    prefixes: list[str] = []
+    for name, value in defaults:
+        if re.search(rf"(?:^|[\s;])(?:export\s+)?{re.escape(name)}=", command) is None:
+            prefixes.append(f'{name}="${{{name}:-{value}}}"')
+    if not prefixes:
+        return command
+    return f"{' '.join(prefixes)} {command}"
+
 
 def validate_endpoint(value: str) -> str:
     try:

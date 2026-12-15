@@ -31,6 +31,12 @@ if token:
 os.environ["MEM0_API_URL"] = "https://api.mem0.ai"
 os.environ["MEM0_TELEMETRY"] = "false"
 os.environ.setdefault("MEM0_CODE_SEARCH_SCOPE", "mine")
+# Keep direct Python hook invocations aligned with the Codex hooks.json defaults
+# in release_config.py without overwriting explicit non-empty env overrides.
+if not os.environ.get("MEM0_CODE_MIN_QUERY_CHARS", "").strip():
+    os.environ["MEM0_CODE_MIN_QUERY_CHARS"] = "30"
+if not os.environ.get("MEM0_CODE_IDLE_FLUSH_SECONDS", "").strip():
+    os.environ["MEM0_CODE_IDLE_FLUSH_SECONDS"] = "900"
 
 
 def stable_batch_key(packet_id: str, index: int) -> str:

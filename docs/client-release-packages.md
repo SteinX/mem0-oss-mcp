@@ -32,7 +32,11 @@ owner-only `credentials.env`, and runtime data under `clients/<client>/`, outsid
 preserve these files unless new connection options are explicitly supplied.
 
 Codex registers `mem0-oss@mem0-oss-releases` through its native marketplace
-commands and enables native hooks. OpenCode installs a small managed loader in
+commands and enables native hooks. Generated Codex hooks default
+`UserPromptSubmit` to `MEM0_CODE_MIN_QUERY_CHARS=30` and `Stop` to
+`MEM0_CODE_IDLE_FLUSH_SECONDS=900` while preserving `PreCompact` and
+`SessionEnd` session-boundary capture; explicit environment variables override
+these defaults. OpenCode installs a small managed loader in
 `~/.config/opencode/plugins/mem0-oss.js`. Existing model configuration and unrelated
 plugins are preserved. `--root` and `--host-dir` select alternate installation and
 client config directories; later operations retain the original host directory.

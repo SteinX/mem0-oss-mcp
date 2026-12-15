@@ -241,10 +241,14 @@ The full-experience generator supports the current official
 `integrations/codex-plugin` shared-runtime layout and the earlier
 `integrations/mem0-plugin` layout. It pins its upstream submodule to Mem0
 v2.2.1. Native hooks and standalone CLI workers load the same private OSS
-credentials; project recall retains the existing user/app boundary. The
-generated plugin uses global Codex hooks once, and its manifest omits native
-hooks to avoid duplicate lifecycle execution. Search and explicit remember
-skills use the OSS bridge's scoped tool parameters.
+credentials; project recall retains the existing user/app boundary. Native
+Codex hook generation defaults `UserPromptSubmit` to
+`MEM0_CODE_MIN_QUERY_CHARS=30` and `Stop` to `MEM0_CODE_IDLE_FLUSH_SECONDS=900`
+while leaving `PreCompact` and `SessionEnd` session-boundary capture intact and
+honoring explicit environment variable overrides. The generated plugin uses
+global Codex hooks once, and its manifest omits native hooks to avoid duplicate
+lifecycle execution. Search and explicit remember skills use the OSS bridge's
+scoped tool parameters.
 
 This repository also publishes a Codex plugin marketplace at
 `.agents/plugins/marketplace.json`.
