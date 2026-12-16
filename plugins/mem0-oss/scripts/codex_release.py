@@ -42,7 +42,9 @@ def generate_codex_release(upstream: Path, target: Path, version: str) -> None:
         + "\n"
     )
     scripts = Path(__file__).resolve().parent
+    layered_src = scripts.parents[2] / "src/mem0_oss_mcp/layered_config.py"
     for directory in (target / "core", target / "scripts"):
+        _ = shutil.copy2(layered_src, directory / "layered_config.py")
         for module in ("release_config.py", "release_json.py"):
             _ = shutil.copy2(scripts / module, directory / module)
     bootstrap = target / "core/mem0_oss_bootstrap.py"

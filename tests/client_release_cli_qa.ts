@@ -128,8 +128,10 @@ try {
           const hooks = await rpc.call("hooks/list", {cwd: project});
           const serializedHooks = JSON.stringify(hooks);
           assert(serializedHooks.includes("adapter.py"), serializedHooks);
-          assert(serializedHooks.includes("MEM0_CODE_MIN_QUERY_CHARS"), serializedHooks);
-          assert(serializedHooks.includes("MEM0_CODE_IDLE_FLUSH_SECONDS"), serializedHooks);
+          assert(serializedHooks.includes("user-prompt"), serializedHooks);
+          assert(serializedHooks.includes("stop"), serializedHooks);
+          assert(!serializedHooks.includes("MEM0_CODE_MIN_QUERY_CHARS"), serializedHooks);
+          assert(!serializedHooks.includes("MEM0_CODE_IDLE_FLUSH_SECONDS"), serializedHooks);
           assert(serializedHooks.includes("pre-compact"), serializedHooks);
           assert(serializedHooks.includes("session-end"), serializedHooks);
         } finally { rpc.stop(); }

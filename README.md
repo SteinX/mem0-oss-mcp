@@ -241,14 +241,87 @@ The full-experience generator supports the current official
 `integrations/codex-plugin` shared-runtime layout and the earlier
 `integrations/mem0-plugin` layout. It pins its upstream submodule to Mem0
 v2.2.1. Native hooks and standalone CLI workers load the same private OSS
-credentials; project recall retains the existing user/app boundary. Native
-Codex hook generation defaults `UserPromptSubmit` to
-`MEM0_CODE_MIN_QUERY_CHARS=30` and `Stop` to `MEM0_CODE_IDLE_FLUSH_SECONDS=900`
-while leaving `PreCompact` and `SessionEnd` session-boundary capture intact and
-honoring explicit environment variable overrides. The generated plugin uses
-global Codex hooks once, and its manifest omits native hooks to avoid duplicate
-lifecycle execution. Search and explicit remember skills use the OSS bridge's
-scoped tool parameters.
+credentials; project recall retains the existing user/app boundary. Built-in
+Codex runtime defaults set `min_query_chars=30`, `idle_flush_seconds=900`, and
+`auto_flush=true` at the lowest config layer (without hardcoding shell env
+prefixes in `hooks.json` that would shadow workspace settings), while leaving
+`PreCompact` and `SessionEnd` session-boundary capture active unless
+`auto_flush` is disabled. Explicit environment variables retain highest
+priority. The generated plugin uses global Codex hooks once, and its manifest
+omits native hooks to avoid duplicate lifecycle execution. Search and explicit
+remember skills use the OSS bridge's scoped tool parameters.
+
+### Workspace-layered configuration (`.mem0.config.json` & `connection.json`)
+
+Both the MCP bridge (`release_mcp.py` / `mem0_oss_stdio_bridge.py` /
+`mem0_oss_mcp.server`, shared across `codex`, `agy`, and `omp`) and native Codex
+hooks resolve workspace settings dynamically in this precedence order (highest to
+lowest):
+
+1. Explicit environment variables (`MEM0_APP_ID`, `MEM0_AGENT_ID`, `MEM0_CODE_USER_ID`/`MEM0_USER_ID`, `MEM0_CODE_AUTO_FLUSH`, `MEM0_CODE_MIN_QUERY_CHARS`, `MEM0_CODE_IDLE_FLUSH_SECONDS`, `MEM0_WRITE_FILTER_REGEX`, `MEM0_RECALL_LIMIT`, `MEM0_RECALL_L1_TOP_K`, `MEM0_RECALL_L0_MAX_CHARS`)
+2. Nearest `.mem0.config.json` walking upward from `cwd` (stopping at `$HOME` inclusive; never walking above `$HOME`)
+3. `connection.json` `"workspaces"` path-matching rules (supporting `~` expansion, directory prefixes, and globs such as `~/.orca/bots/ggen*`, selecting the most specific match deterministically)
+4. `connection.json` `"defaults"` (and legacy top-level `user_id` / `app_id` / `agent_id`)
+5. Built-in defaults (`auto_flush: true`, `min_query_chars: 30`, `idle_flush_seconds: 900`)
+
+All fields are optional and inherit from lower layers when omitted; nested
+`recall` objects deep-merge key by key. Malformed or unreadable `.mem0.config.json`
+files and invalid `write_filter_regex` entries log a warning to stderr and fail
+open to lower layers.
+
+Example `.mem0.config.json`:
+
+```json
+{
+  "app_id": "ggen",
+  "agent_id": "ggen-main",
+  "auto_flush": true,
+  "min_query_chars": 20,
+  "idle_flush_seconds": 900,
+  "write_filter_regex": [
+    "^AP:\\s*\\d+",
+    "\\[six-lock\\]"
+  ],
+  "recall": {
+    "limit": 5,
+    "l1_top_k": 2,
+    "l0_max_chars": 60
+  }
+}
+```
+
+Example `connection.json` with `"defaults"` and `"workspaces"` (canonical dict
+form, or a list of `{ "path": "...", ... }` rules):
+
+```json
+{
+  "url": "https://mem0.example.com/mcp",
+  "env_file": "credentials.env",
+  "user_id": "steinx",
+  "defaults": {
+    "auto_flush": true,
+    "recall": { "limit": 5, "l1_top_k": 2, "l0_max_chars": 80 }
+  },
+  "workspaces": {
+    "~/.orca/bots/ggen*": {
+      "app_id": "ggen",
+      "agent_id": "ggen-bot",
+      "auto_flush": false,
+      "recall": { "l0_max_chars": 60 }
+    }
+  }
+}
+```
+
+- `write_filter_regex` (`string` or `string[]`): drops matching turns/items
+  client-side before LLM extraction in both hook flushes and MCP `add_memory`.
+  If every item in a batch is filtered out, the write is skipped locally with
+  zero server/LLM requests.
+- `recall` (`{ limit, l1_top_k, l0_max_chars }`): caps default search results to
+  `limit` when callers omit `top_k`/`topK`/`limit` (explicit per-call limits
+  retain precedence), keeps the top `l1_top_k` results full-length (`L1`), and
+  truncates remaining results (`index >= l1_top_k`) to `l0_max_chars` characters
+  (`L0`) in both MCP `search_memories` and hook `first-prompt-search` recall.
 
 This repository also publishes a Codex plugin marketplace at
 `.agents/plugins/marketplace.json`.

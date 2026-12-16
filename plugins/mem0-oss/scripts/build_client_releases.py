@@ -55,6 +55,9 @@ def package_client(
         public["install.py" if name == "install_client_release.py" else name] = (
             SCRIPTS / name
         ).read_bytes()
+    public["layered_config.py"] = (
+        REPO / "src/mem0_oss_mcp/layered_config.py"
+    ).read_bytes()
     match client:
         case "codex":
             files = [

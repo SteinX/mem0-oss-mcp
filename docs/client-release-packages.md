@@ -27,16 +27,33 @@ must end in `/mcp` without embedded credentials, queries or fragments.
 
 The default root is `~/.mem0-oss`. Each client keeps `connection.json`, optional
 owner-only `credentials.env`, and runtime data under `clients/<client>/`, outside
-`versions/`. Connection fields are `url`, `env_file`, `token_env_var`, and optional
-`user_id` / `app_id`. Environment overrides retain priority. Update and rollback
-preserve these files unless new connection options are explicitly supplied.
+`versions/`. Connection fields are `url`, `env_file`, `token_env_var`, optional
+`user_id` / `app_id` / `agent_id`, and optional layered `defaults` and
+`workspaces` rules. Update and rollback preserve these files unless new
+connection options are explicitly supplied.
+
+Shared Codex MCP (`release_mcp.py`, also usable by `agy` and `omp`) and native
+Codex hooks resolve settings with priority (highest to lowest):
+
+1. Explicit environment variables
+2. Nearest `.mem0.config.json` walking upward from `cwd` (stopping at `$HOME` inclusive)
+3. `connection.json` `"workspaces"` path-matching rules (`~` expansion, directory prefixes, and globs like `~/.orca/bots/ggen*`; deterministic most-specific match wins)
+4. `connection.json` `"defaults"` (plus top-level `user_id` / `app_id` / `agent_id`)
+5. Built-in defaults (`auto_flush=true`, `min_query_chars=30`, `idle_flush_seconds=900`)
+
+Supported fields are `app_id`, `agent_id`, `user_id`, `auto_flush`,
+`min_query_chars`, `idle_flush_seconds`, `write_filter_regex` (`string` or
+`string[]`), and `recall` (`{"limit": 5, "l1_top_k": 2, "l0_max_chars": 60}`).
+Nested `recall` keys deep-merge across layers; explicit per-call `top_k`/`limit`
+parameters retain precedence over `recall.limit`.
 
 Codex registers `mem0-oss@mem0-oss-releases` through its native marketplace
-commands and enables native hooks. Generated Codex hooks default
-`UserPromptSubmit` to `MEM0_CODE_MIN_QUERY_CHARS=30` and `Stop` to
-`MEM0_CODE_IDLE_FLUSH_SECONDS=900` while preserving `PreCompact` and
-`SessionEnd` session-boundary capture; explicit environment variables override
-these defaults. OpenCode installs a small managed loader in
+commands and enables native hooks. Built-in defaults (`min_query_chars=30`,
+`idle_flush_seconds=900`) live in the Python runtime rather than `hooks.json`
+shell prefixes so they never shadow `.mem0.config.json` or `connection.json`
+while explicit user environment variables still win. Malformed or unreadable
+`.mem0.config.json` files and invalid regex entries warn to stderr and fail open
+to lower layers. OpenCode installs a small managed loader in
 `~/.config/opencode/plugins/mem0-oss.js`. Existing model configuration and unrelated
 plugins are preserved. `--root` and `--host-dir` select alternate installation and
 client config directories; later operations retain the original host directory.

@@ -385,26 +385,23 @@ def test_codex_release_hook_defaults_and_env_overrides(
     (plugin_src / "skills/status/SKILL.md").write_text("status\n", encoding="utf-8")
 
     built = tmp_path / "built"
-    generate_codex_release(upstream, built, "0.1.10+oss.fixture")
+    generate_codex_release(upstream, built, "0.1.11+oss.fixture")
 
     built_hooks = json.loads((built / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
-    assert built_hooks["UserPromptSubmit"][0]["hooks"][0]["command"].count(
-        'MEM0_CODE_MIN_QUERY_CHARS="${MEM0_CODE_MIN_QUERY_CHARS:-30}"'
-    ) == 1
-    assert built_hooks["Stop"][0]["hooks"][0]["command"].count(
-        'MEM0_CODE_IDLE_FLUSH_SECONDS="${MEM0_CODE_IDLE_FLUSH_SECONDS:-900}"'
-    ) == 1
-    assert "MEM0_CODE_" not in built_hooks["PreCompact"][0]["hooks"][0]["command"]
-    assert "MEM0_CODE_" not in built_hooks["SessionEnd"][0]["hooks"][0]["command"]
+    for event in ("UserPromptSubmit", "Stop", "PreCompact", "SessionEnd"):
+        assert "MEM0_CODE_" not in built_hooks[event][0]["hooks"][0]["command"]
 
     archive = package_client(
-        built, "codex", tmp_path / "assets", "0.1.10", "a" * 40, upstream / "LICENSE"
+        built, "codex", tmp_path / "assets", "0.1.11", "a" * 40, upstream / "LICENSE"
     )[0]
     monkeypatch.setattr(installer, "register", lambda *args: None)
     args = arguments(tmp_path, "codex", archive)
     installer.install(args)
 
     current = (args.root / "clients/codex/current").resolve()
+    assert (current / "layered_config.py").is_file()
+    assert (current / "core/layered_config.py").is_file()
+    assert (current / "scripts/layered_config.py").is_file()
     bound_hooks = json.loads((current / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
     prompt_cmd = bound_hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
     stop_cmd = bound_hooks["Stop"][0]["hooks"][0]["command"]
@@ -412,13 +409,13 @@ def test_codex_release_hook_defaults_and_env_overrides(
     session_end_cmd = bound_hooks["SessionEnd"][0]["hooks"][0]["command"]
 
     assert prompt_cmd.startswith("MEM0_OSS_CLIENT_CONFIG=")
-    assert prompt_cmd.count('MEM0_CODE_MIN_QUERY_CHARS="${MEM0_CODE_MIN_QUERY_CHARS:-30}"') == 1
-    assert stop_cmd.count('MEM0_CODE_IDLE_FLUSH_SECONDS="${MEM0_CODE_IDLE_FLUSH_SECONDS:-900}"') == 1
     assert "${PLUGIN_DATA}" not in prompt_cmd
     assert "--reason pre-compact" in pre_compact_cmd
     assert "--reason session-end" in session_end_cmd
-    assert "MEM0_CODE_MIN_QUERY_CHARS" not in pre_compact_cmd
-    assert "MEM0_CODE_IDLE_FLUSH_SECONDS" not in session_end_cmd
+    assert "MEM0_CODE_" not in prompt_cmd
+    assert "MEM0_CODE_" not in stop_cmd
+    assert "MEM0_CODE_" not in pre_compact_cmd
+    assert "MEM0_CODE_" not in session_end_cmd
 
     clean_env = {
         key: value
@@ -426,11 +423,15 @@ def test_codex_release_hook_defaults_and_env_overrides(
         if key not in {"MEM0_CODE_MIN_QUERY_CHARS", "MEM0_CODE_IDLE_FLUSH_SECONDS"}
     }
     clean_env["PLUGIN_ROOT"] = str(current)
+    clean_env["HOME"] = str(tmp_path / "home")
+    workspace = tmp_path / "home" / "project"
+    workspace.mkdir(parents=True)
 
     def run_bound(event: str, extra_env: dict[str, str] | None = None) -> dict:
         cmd = bound_hooks[event][0]["hooks"][0]["command"]
         result = subprocess.run(
             ["/bin/sh", "-c", cmd],
+            cwd=workspace,
             check=True,
             capture_output=True,
             text=True,
@@ -440,6 +441,12 @@ def test_codex_release_hook_defaults_and_env_overrides(
 
     assert run_bound("UserPromptSubmit")["min_query_chars"] == "30"
     assert run_bound("Stop")["idle_flush_seconds"] == "900"
+    (workspace / ".mem0.config.json").write_text(
+        json.dumps({"min_query_chars": 18, "idle_flush_seconds": 120}),
+        encoding="utf-8",
+    )
+    assert run_bound("UserPromptSubmit")["min_query_chars"] == "18"
+    assert run_bound("Stop")["idle_flush_seconds"] == "120"
     assert run_bound("UserPromptSubmit", {"MEM0_CODE_MIN_QUERY_CHARS": "15"})["min_query_chars"] == "15"
     assert run_bound("Stop", {"MEM0_CODE_IDLE_FLUSH_SECONDS": "0"})["idle_flush_seconds"] == "0"
     assert "--reason" in run_bound("PreCompact")["args"]
@@ -457,10 +464,10 @@ def test_bind_codex_applies_hook_defaults_idempotently(tmp_path: Path) -> None:
             {
                 "hooks": {
                     "UserPromptSubmit": [
-                        {"hooks": [{"type": "command", "command": 'python3 "${PLUGIN_ROOT}/hooks/adapter.py" user-prompt --plugin-data-dir "${PLUGIN_DATA}"'}]}
+                        {"hooks": [{"type": "command", "command": 'MEM0_CODE_MIN_QUERY_CHARS="${MEM0_CODE_MIN_QUERY_CHARS:-30}" python3 "${PLUGIN_ROOT}/hooks/adapter.py" user-prompt --plugin-data-dir "${PLUGIN_DATA}"'}]}
                     ],
                     "Stop": [
-                        {"hooks": [{"type": "command", "command": 'python3 "${PLUGIN_ROOT}/hooks/adapter.py" stop --plugin-data-dir "${PLUGIN_DATA}"'}]}
+                        {"hooks": [{"type": "command", "command": 'MEM0_CODE_IDLE_FLUSH_SECONDS="${MEM0_CODE_IDLE_FLUSH_SECONDS:-900}" python3 "${PLUGIN_ROOT}/hooks/adapter.py" stop --plugin-data-dir "${PLUGIN_DATA}"'}]}
                     ],
                     "PreCompact": [
                         {"hooks": [{"type": "command", "command": 'python3 "${PLUGIN_ROOT}/hooks/adapter.py" flush --reason pre-compact --plugin-data-dir "${PLUGIN_DATA}"'}]}
@@ -476,14 +483,10 @@ def test_bind_codex_applies_hook_defaults_idempotently(tmp_path: Path) -> None:
     release_host.bind_codex(package, config, package)
     release_host.bind_codex(package, config, package)
     bound = json.loads((package / "hooks/hooks.json").read_text())["hooks"]
-    assert bound["UserPromptSubmit"][0]["hooks"][0]["command"].count(
-        'MEM0_CODE_MIN_QUERY_CHARS="${MEM0_CODE_MIN_QUERY_CHARS:-30}"'
-    ) == 1
-    assert bound["Stop"][0]["hooks"][0]["command"].count(
-        'MEM0_CODE_IDLE_FLUSH_SECONDS="${MEM0_CODE_IDLE_FLUSH_SECONDS:-900}"'
-    ) == 1
-    assert "MEM0_CODE_" not in bound["PreCompact"][0]["hooks"][0]["command"]
-    assert "MEM0_CODE_" not in bound["SessionEnd"][0]["hooks"][0]["command"]
+    for event in ("UserPromptSubmit", "Stop", "PreCompact", "SessionEnd"):
+        cmd = bound[event][0]["hooks"][0]["command"]
+        assert cmd.count("MEM0_OSS_CLIENT_CONFIG=") == 1
+        assert "MEM0_CODE_" not in cmd
 
 
 def test_pinned_upstream_mem0_hook_defaults_align_with_codex_release(
@@ -505,24 +508,14 @@ def test_pinned_upstream_mem0_hook_defaults_align_with_codex_release(
     assert expected_idle_seconds in shared_runner.read_text(encoding="utf-8")
 
     built = tmp_path / "codex-built"
-    generate_codex_release(upstream, built, "0.1.10+oss.pinned")
+    generate_codex_release(upstream, built, "0.1.11+oss.pinned")
 
+    assert (built / "core/layered_config.py").is_file()
+    assert (built / "scripts/layered_config.py").is_file()
     built_runner = (built / "core/hook_runner.py").read_text(encoding="utf-8")
     assert expected_min_chars in built_runner
     assert expected_idle_seconds in built_runner
 
     built_hooks = json.loads((built / "hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
-    assert (
-        built_hooks["UserPromptSubmit"][0]["hooks"][0]["command"].count(
-            'MEM0_CODE_MIN_QUERY_CHARS="${MEM0_CODE_MIN_QUERY_CHARS:-30}"'
-        )
-        == 1
-    )
-    assert (
-        built_hooks["Stop"][0]["hooks"][0]["command"].count(
-            'MEM0_CODE_IDLE_FLUSH_SECONDS="${MEM0_CODE_IDLE_FLUSH_SECONDS:-900}"'
-        )
-        == 1
-    )
-    assert "MEM0_CODE_" not in built_hooks["PreCompact"][0]["hooks"][0]["command"]
-    assert "MEM0_CODE_" not in built_hooks["SessionEnd"][0]["hooks"][0]["command"]
+    for event in ("UserPromptSubmit", "Stop", "PreCompact", "SessionEnd"):
+        assert "MEM0_CODE_" not in built_hooks[event][0]["hooks"][0]["command"]
