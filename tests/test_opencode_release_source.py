@@ -120,6 +120,9 @@ def test_portable_runtime_loads_external_config_and_honors_environment(tmp_path:
     config.write_text(json.dumps({
         "url": "https://config.example/mcp/", "env_file": str(token_file),
         "token_env_var": "FILE_TOKEN", "user_id": "config-user", "app_id": "config-app",
+        "agent_id": "config-agent",
+        "defaults": {"auto_flush": True},
+        "workspaces": {"~/repo": {"app_id": "repo-app"}},
     }), encoding="utf-8")
     runtime = tmp_path / "release/mem0-oss/opencode_release_config.ts"
     script = tmp_path / "runtime.ts"
@@ -152,7 +155,7 @@ console.log(JSON.stringify({{
     }
 
 
-@pytest.mark.parametrize("config_text", ['{"url":"https://user:secret-value@example/mcp"}', '{"url": "secret-value",', '{"url":"https://example/mcp","token":"secret-value"}'])
+@pytest.mark.parametrize("config_text", ['{"url":"https://user:secret-value@example/mcp"}', '{"url": "secret-value",', '{"url":"https://example/mcp","token":"secret-value"}', '{"url":"https://example/mcp","defaults":"bad"}', '{"url":"https://example/mcp","workspaces":"bad"}'])
 def test_portable_runtime_rejects_invalid_config_without_exposing_values(tmp_path: Path, config_text: str) -> None:
     # Given: runtime config contains invalid JSON, a credential-bearing URL, or an inline token.
     if not shutil.which("bun"):

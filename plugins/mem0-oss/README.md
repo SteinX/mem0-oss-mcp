@@ -58,14 +58,45 @@ printf '%s\n' "$MEM0_OSS_MCP_TOKEN" | \
 `third_party/mem0/integrations/mem0-plugin` into the generated local marketplace,
 adds a small Mem0 OSS compatibility layer, and merges hook commands into
 `~/.codex/hooks.json`. For the native `integrations/codex-plugin` layout,
-generated hooks also default `UserPromptSubmit` to
-`MEM0_CODE_MIN_QUERY_CHARS=30` and `Stop` to `MEM0_CODE_IDLE_FLUSH_SECONDS=900`
-while keeping `PreCompact` and `SessionEnd` boundary capture intact and
-preserving explicit environment variable overrides. The repository does not
+built-in runtime defaults (`min_query_chars=30`, `idle_flush_seconds=900`,
+`auto_flush=true`) sit at the lowest configuration layer without shell prefixes
+in `hooks.json`, so workspace `.mem0.config.json` and `connection.json`
+(`defaults` / `workspaces`) settings are never shadowed while explicit
+environment variables still take top precedence. The repository does not
 vendor official hook files; to upgrade them, update the submodule commit and
 rerun the installer. The generated full plugin also replaces upstream
 `/mem0:dream` with an OSS manual-trigger variant that refuses incomplete
 listings and requires confirmation before changes.
+
+Example workspace `.mem0.config.json` (searched upward from `cwd`, stopping at
+`$HOME` inclusive):
+
+```json
+{
+  "app_id": "ggen",
+  "agent_id": "ggen-main",
+  "auto_flush": true,
+  "write_filter_regex": ["^AP:\\s*\\d+", "\\[six-lock\\]"],
+  "recall": { "limit": 5, "l1_top_k": 2, "l0_max_chars": 60 }
+}
+```
+
+Example `connection.json` `"workspaces"` section (object map or list of rules):
+
+```json
+{
+  "url": "https://mem0.example.com/mcp",
+  "env_file": "credentials.env",
+  "defaults": { "auto_flush": true },
+  "workspaces": {
+    "~/.orca/bots/ggen*": {
+      "app_id": "ggen",
+      "agent_id": "ggen-bot",
+      "auto_flush": false
+    }
+  }
+}
+```
 
 To use a custom token variable or plugin id:
 

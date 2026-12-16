@@ -12,6 +12,7 @@ type ReleaseConnection = {
   readonly tokenEnvVar: string;
   readonly userId: string | undefined;
   readonly appId: string | undefined;
+  readonly agentId: string | undefined;
 };
 
 class OpenCodeConnectionConfigError extends Error {
@@ -21,7 +22,16 @@ class OpenCodeConnectionConfigError extends Error {
   }
 }
 
-const CONNECTION_FIELDS = ["url", "env_file", "token_env_var", "user_id", "app_id"] as const;
+const CONNECTION_FIELDS = [
+  "url",
+  "env_file",
+  "token_env_var",
+  "user_id",
+  "app_id",
+  "agent_id",
+  "defaults",
+  "workspaces",
+] as const;
 const DEFAULT_TOKEN_ENV_VAR = "MEM0_OSS_MCP_TOKEN";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -77,6 +87,12 @@ function loadConnection(): ReleaseConnection {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(tokenEnvVar)) {
     throw new OpenCodeConnectionConfigError("invalid token_env_var field");
   }
+  if (raw.defaults !== undefined && !isRecord(raw.defaults)) {
+    throw new OpenCodeConnectionConfigError("invalid defaults field");
+  }
+  if (raw.workspaces !== undefined && !isRecord(raw.workspaces) && !Array.isArray(raw.workspaces)) {
+    throw new OpenCodeConnectionConfigError("invalid workspaces field");
+  }
   const envFile = stringField(raw, "env_file");
   return {
     url: validateUrl(url),
@@ -84,6 +100,7 @@ function loadConnection(): ReleaseConnection {
     tokenEnvVar,
     userId: stringField(raw, "user_id"),
     appId: stringField(raw, "app_id"),
+    agentId: stringField(raw, "agent_id"),
   };
 }
 
@@ -116,6 +133,7 @@ export function initializeMem0OssEnv(
   if (tokenOverride) process.env[tokenEnvVar] = tokenOverride;
   if (connection.userId && !process.env.MEM0_USER_ID) process.env.MEM0_USER_ID = connection.userId;
   if (connection.appId && !process.env.MEM0_APP_ID) process.env.MEM0_APP_ID = connection.appId;
+  if (connection.agentId && !process.env.MEM0_AGENT_ID) process.env.MEM0_AGENT_ID = connection.agentId;
   initializeEnvironment({url, tokenEnvVar, envFile, ...options});
   if (!process.env.MEM0_API_KEY?.trim()) {
     throw new OpenCodeConnectionConfigError("the MCP token is not set in the configured environment");

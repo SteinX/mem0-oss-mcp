@@ -169,9 +169,9 @@ def test_native_codex_hook_defaults_and_env_overrides(tmp_path: Path) -> None:
         pre_compact_cmd = hooks["PreCompact"][0]["hooks"][0]["command"]
         session_end_cmd = hooks["SessionEnd"][0]["hooks"][0]["command"]
 
-        assert prompt_cmd.count('MEM0_CODE_MIN_QUERY_CHARS="${MEM0_CODE_MIN_QUERY_CHARS:-30}"') == 1
+        assert "MEM0_CODE_MIN_QUERY_CHARS" not in prompt_cmd
         assert "MEM0_CODE_IDLE_FLUSH_SECONDS" not in prompt_cmd
-        assert stop_cmd.count('MEM0_CODE_IDLE_FLUSH_SECONDS="${MEM0_CODE_IDLE_FLUSH_SECONDS:-900}"') == 1
+        assert "MEM0_CODE_IDLE_FLUSH_SECONDS" not in stop_cmd
         assert "MEM0_CODE_MIN_QUERY_CHARS" not in stop_cmd
         assert "--reason pre-compact" in pre_compact_cmd
         assert "MEM0_CODE_MIN_QUERY_CHARS" not in pre_compact_cmd
@@ -187,17 +187,26 @@ def test_native_codex_hook_defaults_and_env_overrides(tmp_path: Path) -> None:
         if key not in {"MEM0_CODE_MIN_QUERY_CHARS", "MEM0_CODE_IDLE_FLUSH_SECONDS"}
     }
     clean_env["MEM0_OSS_MCP_TOKEN"] = "fixture-client-key"
+    clean_env["HOME"] = str(tmp_path / "home")
+    workspace = tmp_path / "home" / "workspace"
+    workspace.mkdir(parents=True)
 
     def run_hook(event: str, extra_env: dict[str, str] | None = None) -> dict:
         cmd = installed_hooks[event][0]["hooks"][0]["command"]
         env = {**clean_env, **(extra_env or {})}
-        result = subprocess.run(cmd, shell=True, check=True, capture_output=True, text=True, env=env)
+        result = subprocess.run(cmd, shell=True, cwd=workspace, check=True, capture_output=True, text=True, env=env)
         return json.loads(result.stdout)
 
     assert run_hook("UserPromptSubmit")["min_query_chars"] == "30"
     assert run_hook("Stop")["idle_flush_seconds"] == "900"
     assert run_hook("UserPromptSubmit", {"MEM0_CODE_MIN_QUERY_CHARS": ""})["min_query_chars"] == "30"
     assert run_hook("Stop", {"MEM0_CODE_IDLE_FLUSH_SECONDS": ""})["idle_flush_seconds"] == "900"
+    (workspace / ".mem0.config.json").write_text(
+        json.dumps({"min_query_chars": 22, "idle_flush_seconds": 300}),
+        encoding="utf-8",
+    )
+    assert run_hook("UserPromptSubmit")["min_query_chars"] == "22"
+    assert run_hook("Stop")["idle_flush_seconds"] == "300"
     assert run_hook("UserPromptSubmit", {"MEM0_CODE_MIN_QUERY_CHARS": "12"})["min_query_chars"] == "12"
     assert run_hook("Stop", {"MEM0_CODE_IDLE_FLUSH_SECONDS": "0"})["idle_flush_seconds"] == "0"
     assert run_hook("Stop", {"MEM0_CODE_IDLE_FLUSH_SECONDS": "120"})["idle_flush_seconds"] == "120"
@@ -208,7 +217,7 @@ def test_native_codex_hook_defaults_and_env_overrides(tmp_path: Path) -> None:
 
     direct_default = subprocess.run(
         [sys.executable, str(plugin / "core" / "probe.py")],
-        check=True, capture_output=True, text=True, env=clean_env,
+        cwd=tmp_path, check=True, capture_output=True, text=True, env=clean_env,
     )
     direct_default_json = json.loads(direct_default.stdout)
     assert direct_default_json["min_query_chars"] == "30"
@@ -216,7 +225,7 @@ def test_native_codex_hook_defaults_and_env_overrides(tmp_path: Path) -> None:
 
     direct_override = subprocess.run(
         [sys.executable, str(plugin / "core" / "probe.py")],
-        check=True, capture_output=True, text=True,
+        cwd=tmp_path, check=True, capture_output=True, text=True,
         env={**clean_env, "MEM0_CODE_MIN_QUERY_CHARS": "12", "MEM0_CODE_IDLE_FLUSH_SECONDS": "0"},
     )
     direct_override_json = json.loads(direct_override.stdout)

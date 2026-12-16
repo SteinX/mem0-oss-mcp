@@ -286,6 +286,10 @@ def write_stdio_bridge(source_root: Path, plugin_root: Path) -> None:
         plugin_root / "scripts" / "mem0_oss_stdio_bridge.py",
         executable=True,
     )
+    copy_adapter_file(
+        repo_root_from_script() / "src" / "mem0_oss_mcp" / "layered_config.py",
+        plugin_root / "scripts" / "layered_config.py",
+    )
 
 
 def write_oss_adapter(source_root: Path, plugin_root: Path) -> None:

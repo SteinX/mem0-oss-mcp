@@ -5,13 +5,42 @@
 # Run: imported by the portable Codex runtime and release installer.
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
+import sys
 from pathlib import Path
-from typing import Final, TypedDict
+from types import ModuleType
+from typing import Any, Final, TypedDict
 from urllib.parse import urlsplit
 
 from release_json import ReleaseError, json_object, json_text, read_json
+
+
+def _load_layered_config() -> ModuleType:
+    if "layered_config" in sys.modules:
+        return sys.modules["layered_config"]
+    try:
+        import layered_config as module  # type: ignore[import-not-found]
+
+        return module
+    except ImportError:
+        here = Path(__file__).resolve()
+        candidates = [here.parent / "layered_config.py"]
+        for parent in here.parents:
+            candidates.append(parent / "src" / "mem0_oss_mcp" / "layered_config.py")
+        for candidate in candidates:
+            if candidate.is_file():
+                spec = importlib.util.spec_from_file_location("layered_config", candidate)
+                if spec is not None and spec.loader is not None:
+                    module = importlib.util.module_from_spec(spec)
+                    sys.modules["layered_config"] = module
+                    spec.loader.exec_module(module)
+                    return module
+        raise
+
+
+layered_config = _load_layered_config()
 
 
 class ConnectionUrl(TypedDict):
@@ -23,6 +52,9 @@ class Connection(ConnectionUrl, total=False):
     token_env_var: str
     user_id: str
     app_id: str
+    agent_id: str
+    defaults: dict[str, Any]
+    workspaces: dict[str, Any] | list[Any]
 
 
 FIELDS: Final = {
@@ -31,28 +63,27 @@ FIELDS: Final = {
     "token_env_var": "MEM0_OSS_MCP_TOKEN_ENV_VAR",
     "user_id": "MEM0_USER_ID",
     "app_id": "MEM0_APP_ID",
+    "agent_id": "MEM0_AGENT_ID",
 }
+ALLOWED_CONNECTION_KEYS: Final = frozenset({*FIELDS, "defaults", "workspaces"})
 
-CODEX_DEFAULT_MIN_QUERY_CHARS: Final = "30"
-CODEX_DEFAULT_IDLE_FLUSH_SECONDS: Final = "900"
-CODEX_HOOK_ENV_DEFAULTS: Final[dict[str, tuple[tuple[str, str], ...]]] = {
-    "UserPromptSubmit": (("MEM0_CODE_MIN_QUERY_CHARS", CODEX_DEFAULT_MIN_QUERY_CHARS),),
-    "Stop": (("MEM0_CODE_IDLE_FLUSH_SECONDS", CODEX_DEFAULT_IDLE_FLUSH_SECONDS),),
-}
+CODEX_DEFAULT_MIN_QUERY_CHARS: Final = str(layered_config.DEFAULT_MIN_QUERY_CHARS)
+CODEX_DEFAULT_IDLE_FLUSH_SECONDS: Final = str(layered_config.DEFAULT_IDLE_FLUSH_SECONDS)
+
+_LEGACY_HOOK_ENV_PREFIX_RE: Final = re.compile(
+    r'^(?:(?:MEM0_CODE_MIN_QUERY_CHARS|MEM0_CODE_IDLE_FLUSH_SECONDS)="\$\{[^}]+\}"\s+)+'
+)
+
+
+def strip_codex_hook_env_defaults(command: str) -> str:
+    """Remove legacy shell-level default prefixes that would shadow .mem0.config.json."""
+    return _LEGACY_HOOK_ENV_PREFIX_RE.sub("", command).lstrip()
 
 
 def apply_codex_hook_env_defaults(event: str, command: str) -> str:
-    """Prefix shell-overridable tuned defaults for Codex hook commands."""
-    defaults = CODEX_HOOK_ENV_DEFAULTS.get(event)
-    if not defaults:
-        return command
-    prefixes: list[str] = []
-    for name, value in defaults:
-        if re.search(rf"(?:^|[\s;])(?:export\s+)?{re.escape(name)}=", command) is None:
-            prefixes.append(f'{name}="${{{name}:-{value}}}"')
-    if not prefixes:
-        return command
-    return f"{' '.join(prefixes)} {command}"
+    """Backward-compatible sanitizer: built-in defaults live in Python runtime, not shell env."""
+    del event
+    return strip_codex_hook_env_defaults(command)
 
 
 def validate_endpoint(value: str) -> str:
@@ -89,7 +120,7 @@ def read_connection(path: Path) -> Connection:
         value = read_json(path)
     except (OSError, ValueError) as error:
         raise ReleaseError("cannot read external connection configuration") from error
-    if any(key not in FIELDS for key in value):
+    if any(key not in ALLOWED_CONNECTION_KEYS for key in value):
         raise ReleaseError("invalid external connection configuration")
     connection: Connection = {"url": validate_endpoint(json_text(value.get("url")))}
     if "env_file" in value:
@@ -103,6 +134,15 @@ def read_connection(path: Path) -> Connection:
         connection["user_id"] = json_text(value["user_id"])
     if "app_id" in value:
         connection["app_id"] = json_text(value["app_id"])
+    if "agent_id" in value:
+        connection["agent_id"] = json_text(value["agent_id"])
+    if "defaults" in value:
+        connection["defaults"] = dict(json_object(value["defaults"]))
+    if "workspaces" in value:
+        workspaces = value["workspaces"]
+        if not isinstance(workspaces, (dict, list)):
+            raise ReleaseError("expected workspaces to be a JSON object or array")
+        connection["workspaces"] = workspaces
     return connection
 
 
@@ -115,7 +155,7 @@ def endpoint_origin(value: str) -> tuple[str, str | None, int]:
     )
 
 
-def load_codex_environment() -> None:
+def resolve_codex_config_path() -> Path:
     location = os.environ.get("MEM0_OSS_CLIENT_CONFIG")
     manifest = Path(__file__).resolve().parent.parent / ".mcp.json"
     if not location and manifest.is_file():
@@ -124,12 +164,18 @@ def load_codex_environment() -> None:
         environment = json_object(server.get("env", {}))
         if "MEM0_OSS_CLIENT_CONFIG" in environment:
             location = json_text(environment["MEM0_OSS_CLIENT_CONFIG"])
-    path = (
+    return (
         Path(location).expanduser()
         if location
         else Path.home() / ".mem0-oss/clients/codex/connection.json"
     )
+
+
+def load_codex_environment(cwd: str | Path | None = None) -> Any:
+    path = resolve_codex_config_path()
+    connection_path: Path | None = None
     if path.is_file():
+        connection_path = path
         connection = read_connection(path)
         url = os.environ.get("MEM0_OSS_MCP_URL") or connection["url"]
         token_name = validate_token_env_var(
@@ -152,16 +198,17 @@ def load_codex_environment() -> None:
         os.environ["MEM0_OSS_MCP_TOKEN_ENV_VAR"] = token_name
         if token:
             os.environ[token_name] = token
-        values = (
-            ("MEM0_OSS_ENV_FILE", connection.get("env_file")),
-            ("MEM0_USER_ID", connection.get("user_id")),
-            ("MEM0_APP_ID", connection.get("app_id")),
-        )
-        for name, value in values:
-            if value is not None:
-                _ = os.environ.setdefault(name, value)
+        if "env_file" in connection:
+            _ = os.environ.setdefault("MEM0_OSS_ENV_FILE", connection["env_file"])
+        _ = os.environ.setdefault("MEM0_OSS_CLIENT_CONFIG", str(path))
+
+    config = layered_config.resolve_workspace_config(
+        cwd=cwd, connection_path=connection_path
+    )
+    layered_config.apply_config_to_env(config, os.environ, include_hook_env=True)
     _ = os.environ.setdefault("MEM0_CODE_DATA_DIR", str(path.parent / "data"))
     _ = os.environ.setdefault("MEM0_TELEMETRY", "false")
+    return config
 
 
 if __name__ == "__main__":

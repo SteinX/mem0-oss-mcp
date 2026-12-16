@@ -8,6 +8,8 @@ import threading
 import time
 import uuid
 import unicodedata
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime, timezone
 from http import HTTPStatus
 from http.server import (
@@ -20,7 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from . import __version__
+from . import __version__, layered_config
 from .auth import (
     AuthConfigurationError,
     AuthUnavailable,
@@ -540,15 +542,65 @@ def _backend_honors_list_limit(query: JSON) -> bool:
     return supported
 
 
+_SUPPRESS_WORKSPACE_DEFAULTS: ContextVar[bool] = ContextVar(
+    "mem0_suppress_workspace_defaults",
+    default=False,
+)
+
+
+@contextmanager
+def _without_workspace_defaults():
+    token = _SUPPRESS_WORKSPACE_DEFAULTS.set(True)
+    try:
+        yield
+    finally:
+        _SUPPRESS_WORKSPACE_DEFAULTS.reset(token)
+
+
+def _active_workspace_config() -> layered_config.WorkspaceConfig:
+    if _SUPPRESS_WORKSPACE_DEFAULTS.get():
+        return layered_config.WorkspaceConfig()
+    config_path = os.environ.get("MEM0_OSS_CLIENT_CONFIG", "").strip()
+    return layered_config.resolve_workspace_config(
+        cwd=os.getcwd(),
+        connection_path=config_path or None,
+    )
+
+
 def add_memory(args: JSON) -> JSON:
     if "extraction_track" in args:
         raise ValueError("extraction_track is internal; use extraction_mode")
     mode = args.get("extraction_mode", Config.extraction_mode)
     if mode not in ("single", "dual"):
         raise ValueError("extraction_mode must be single or dual")
-    if mode == "dual" and args.get("infer") is True:
-        return _add_dual_memory(args)
-    return _add_single_memory(args)
+    workspace = _active_workspace_config()
+    effective = dict(args)
+    metadata = effective.get("metadata")
+    has_meta_app_id = isinstance(metadata, dict) and bool(metadata.get("app_id"))
+    if workspace.app_id and effective.get("app_id") is None and not has_meta_app_id:
+        effective["app_id"] = workspace.app_id
+    if workspace.agent_id and (
+        "agent_id" not in effective or effective["agent_id"] is None
+    ):
+        effective["agent_id"] = workspace.agent_id
+    if workspace.user_id and (
+        "user_id" not in effective or effective["user_id"] is None
+    ):
+        effective["user_id"] = workspace.user_id
+    filtered_args, filtered_count = layered_config.filter_add_memory_args(
+        effective, workspace.write_filter_regex
+    )
+    if filtered_args is None:
+        return {
+            "event_id": None,
+            "status": "SKIPPED",
+            "skipped": True,
+            "reason": "write_filter_regex",
+            "filtered_count": filtered_count,
+        }
+    if mode == "dual" and filtered_args.get("infer") is True:
+        return _add_dual_memory(filtered_args)
+    return _add_single_memory(filtered_args)
 
 
 def _add_dual_memory(args: JSON) -> JSON:
@@ -708,26 +760,45 @@ def search_memories(args: JSON) -> Any:
     if not query:
         raise ValueError("search_memories requires query")
 
+    workspace = _active_workspace_config()
+    effective = dict(args)
+    raw_filters = effective.get("filters") or {}
+    if (
+        workspace.app_id
+        and ("app_id" not in effective or effective["app_id"] is None)
+        and not layered_config.filter_contains_key(raw_filters, "app_id")
+    ):
+        effective["app_id"] = workspace.app_id
+    if (
+        workspace.agent_id
+        and ("agent_id" not in effective or effective["agent_id"] is None)
+        and not layered_config.filter_contains_key(raw_filters, "agent_id")
+    ):
+        effective["agent_id"] = workspace.agent_id
+
     body: JSON = {
         "query": query,
-        "filters": normalize_filters(args.get("filters") or {}),
+        "filters": normalize_filters(raw_filters),
     }
     requested_top_k: int | None = None
-    top_k = _first(args, "top_k", "topK", "limit")
+    top_k = _first(effective, "top_k", "topK", "limit")
     if top_k is not None:
         requested_top_k = int(top_k)
         body["top_k"] = _search_fetch_limit(requested_top_k)
-    if args.get("threshold") is not None:
-        body["threshold"] = args["threshold"]
+    elif workspace.recall.limit is not None:
+        requested_top_k = workspace.recall.limit
+        body["top_k"] = _search_fetch_limit(requested_top_k)
+    if effective.get("threshold") is not None:
+        body["threshold"] = effective["threshold"]
     for key in ("rerank", "explain", "latest_only", "current_only"):
-        if key in args:
-            value = args[key]
+        if key in effective:
+            value = effective[key]
             if type(value) is not bool:
                 raise TypeError(f"search_memories {key} must be a boolean")
             body[key] = value
     for key in ("event_from", "event_to"):
-        if key in args:
-            value = args[key]
+        if key in effective:
+            value = effective[key]
             if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
                 raise ValueError(f"search_memories {key} must use YYYY-MM-DD")
             body[key] = value
@@ -737,13 +808,18 @@ def search_memories(args: JSON) -> Any:
         raise ValueError("event_from must not be later than event_to")
 
     for key in ("user_id", "agent_id", "run_id", "app_id"):
-        if args.get(key):
-            body["filters"].setdefault(key, args[key])
+        if effective.get(key):
+            if isinstance(body["filters"], dict) and any(
+                op in body["filters"] for op in ("AND", "OR", "NOT")
+            ):
+                body["filters"] = {"AND": [body["filters"], {key: effective[key]}]}
+            else:
+                body["filters"].setdefault(key, effective[key])
 
     if _uses_sidecar():
         if requested_top_k is not None:
             body["top_k"] = max(requested_top_k, min(body["top_k"], 200))
-        app_id = _sidecar_search_app_id(args, body["filters"])
+        app_id = _sidecar_search_app_id(effective, body["filters"])
         result = _sidecar_backend(
             "POST",
             "/v3/memories/search",
@@ -758,7 +834,8 @@ def search_memories(args: JSON) -> Any:
             raise ValueError("Current-fact and event controls require a sidecar-backed MCP bridge")
         result = _backend("POST", "/search", body)
     result = _without_expired(result)
-    return _limit_result_count(result, requested_top_k)
+    result = _limit_result_count(result, requested_top_k)
+    return layered_config.apply_recall_to_search_result(result, workspace.recall)
 
 
 def get_memories(args: JSON) -> JSON:
@@ -770,6 +847,22 @@ def get_memories(args: JSON) -> JSON:
     for key in ("user_id", "agent_id", "run_id", "app_id"):
         if args.get(key) is not None:
             values[key] = args[key]
+    workspace = None if _SUPPRESS_WORKSPACE_DEFAULTS.get() else _active_workspace_config()
+    if workspace is not None:
+        if (
+            workspace.app_id
+            and ("app_id" not in args or args["app_id"] is None)
+            and not layered_config.filter_contains_key(filters, "app_id")
+            and "app_id" not in values
+        ):
+            values["app_id"] = workspace.app_id
+        if (
+            workspace.agent_id
+            and ("agent_id" not in args or args["agent_id"] is None)
+            and not layered_config.filter_contains_key(filters, "agent_id")
+            and "agent_id" not in values
+        ):
+            values["agent_id"] = workspace.agent_id
 
     mode = args.get("mode")
     if mode is not None:
@@ -794,6 +887,19 @@ def get_memories(args: JSON) -> JSON:
                 if not isinstance(args[key], str) or not args[key]:
                     raise ValueError(f"get_memories {key} must be a non-empty string")
                 values[key] = args[key]
+        if workspace is not None:
+            if (
+                workspace.app_id
+                and ("app_id" not in args or args["app_id"] is None)
+                and "app_id" not in values
+            ):
+                values["app_id"] = workspace.app_id
+            if (
+                workspace.agent_id
+                and ("agent_id" not in args or args["agent_id"] is None)
+                and "agent_id" not in values
+            ):
+                values["agent_id"] = workspace.agent_id
         body = {
             "project_id": Config.sidecar_project_id,
             "mode": "page" if mode == "cursor" else "count",
@@ -1020,14 +1126,15 @@ def delete_all_memories(args: JSON) -> Any:
         deleted = []
         seen = set()
         while True:
-            page = get_memories(
-                {
-                    **scope,
-                    "page": 1,
-                    "page_size": 100,
-                    "include_expired": True,
-                }
-            )
+            with _without_workspace_defaults():
+                page = get_memories(
+                    {
+                        **scope,
+                        "page": 1,
+                        "page_size": 100,
+                        "include_expired": True,
+                    }
+                )
             memories = page.get("results", [])
             memory_ids = [
                 str(memory["id"])
@@ -1052,14 +1159,15 @@ def delete_all_memories(args: JSON) -> Any:
     app_id = scope.get("app_id")
     if app_id:
         user_id = scope.get("user_id") or Config.default_user_id
-        memories = get_memories(
-            {
-                "user_id": user_id,
-                "app_id": app_id,
-                "page_size": 1000,
-                "include_expired": True,
-            }
-        )["results"]
+        with _without_workspace_defaults():
+            memories = get_memories(
+                {
+                    "user_id": user_id,
+                    "app_id": app_id,
+                    "page_size": 1000,
+                    "include_expired": True,
+                }
+            )["results"]
         deleted = []
         for memory in memories:
             if memory.get("id"):
@@ -1075,7 +1183,8 @@ def delete_all_memories(args: JSON) -> Any:
 
 def list_entities(args: JSON) -> Any:
     if _uses_sidecar():
-        app_id = args.get("app_id") or Config.default_app_id
+        workspace = _active_workspace_config()
+        app_id = args.get("app_id") or workspace.app_id or Config.default_app_id
         entities = []
         for entity_type in ("user", "agent", "run"):
             page = 1
